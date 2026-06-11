@@ -4,33 +4,54 @@ import pandas as pd
 import os
 from datetime import datetime
 
-# ---------------- LOAD ALL KNOWN FACES ----------------
+# ---------------- LOAD FACES ----------------
+
 known_face_encodings = []
 known_face_names = []
 
-for filename in os.listdir("known_faces"):
+print("Loading Known Faces...")
 
-    if filename.endswith(".jpg") or filename.endswith(".png"):
+for file in os.listdir("known_faces"):
 
-        image_path = os.path.join("known_faces", filename)
+    path = os.path.join("known_faces", file)
 
-        image = face_recognition.load_image_file(image_path)
-
-        encodings = face_recognition.face_encodings(image)
+    try:
+        img = face_recognition.load_image_file(path)
+        encodings = face_recognition.face_encodings(img)
 
         if len(encodings) > 0:
-
             known_face_encodings.append(encodings[0])
+            known_face_names.append(os.path.splitext(file)[0])
 
-            name = os.path.splitext(filename)[0]
+            print(f"Loaded: {file}")
+        else:
+            print(f"No Face Found: {file}")
 
-            known_face_names.append(name)
+    except Exception as e:
+        print(f"Error Loading {file}: {e}")
 
-# ---------------- ATTENDANCE LIST ----------------
-attendance_list = []
+print(f"\nTotal Faces Loaded: {len(known_face_names)}")
+print("Names:", known_face_names)
 
-# ---------------- CAMERA START ----------------
-cap = cv2.VideoCapture(0)
+# ---------------- LOAD CSV ----------------
+
+if not os.path.exists("attendance.csv"):
+    df = pd.DataFrame(
+        columns=["ID", "Name", "Time", "Date", "Status"]
+    )
+    df.to_csv("attendance.csv", index=False)
+
+df = pd.read_csv("attendance.csv")
+
+# ---------------- CAMERA ----------------
+
+cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+
+if not cap.isOpened():
+    print("Camera Error")
+    exit()
+
+# ---------------- FACE RECOGNITION ----------------
 
 while True:
 
@@ -39,75 +60,91 @@ while True:
     if not ret:
         break
 
-    rgb_frame = cv2.cvtColor(
-        frame,
-        cv2.COLOR_BGR2RGB
-    )
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
-    face_locations = face_recognition.face_locations(
-        rgb_frame
-    )
-
-    face_encodings = face_recognition.face_encodings(
-        rgb_frame,
-        face_locations
-    )
+    faces = face_recognition.face_locations(rgb)
+    face_encodings = face_recognition.face_encodings(rgb, faces)
 
     for (top, right, bottom, left), face_encoding in zip(
-        face_locations,
+        faces,
         face_encodings
     ):
 
-        matches = face_recognition.compare_faces(
-            known_face_encodings,
-            face_encoding
-        )
-
         name = "Unknown"
 
-        if True in matches:
+        if len(known_face_encodings) > 0:
 
-            match_index = matches.index(True)
+            face_distances = face_recognition.face_distance(
+                known_face_encodings,
+                face_encoding
+            )
 
-            name = known_face_names[match_index]
+            print("Distances:", face_distances)
 
-            now = datetime.now()
+            best_match_index = face_distances.argmin()
 
-            time_string = now.strftime("%H:%M:%S")
+            print(
+                "Best Match:",
+                known_face_names[best_match_index]
+            )
 
-            date_string = now.strftime("%d-%m-%Y")
+            print(
+                "Distance:",
+                face_distances[best_match_index]
+            )
 
-            if name not in [i[1] for i in attendance_list]:
+            # 0.60 threshold
+            if face_distances[best_match_index] < 0.60:
 
-                record_id = len(attendance_list) + 1
+                name = known_face_names[
+                    best_match_index
+                ]
 
-                attendance_list.append(
-                    [
-                        record_id,
-                        name,
-                        time_string,
-                        date_string,
-                        "Present"
-                    ]
-                )
+                now = datetime.now()
 
-                df = pd.DataFrame(
-                    attendance_list,
-                    columns=[
-                        "ID",
-                        "Name",
-                        "Time",
-                        "Date",
-                        "Status"
-                    ]
-                )
+                date = now.strftime("%d-%m-%Y")
+                time = now.strftime("%H:%M:%S")
 
-                df.to_csv(
-                    "attendance.csv",
-                    index=False
-                )
+                already = df[
+                    (df["Name"] == name) &
+                    (df["Date"] == date)
+                ]
 
-        # ---------------- FACE BOX ----------------
+                if len(already) == 0:
+
+                    new_record = pd.DataFrame(
+                        [[
+                            len(df) + 1,
+                            name,
+                            time,
+                            date,
+                            "Present"
+                        ]],
+                        columns=[
+                            "ID",
+                            "Name",
+                            "Time",
+                            "Date",
+                            "Status"
+                        ]
+                    )
+
+                    df = pd.concat(
+                        [df, new_record],
+                        ignore_index=True
+                    )
+
+                    df.to_csv(
+                        "attendance.csv",
+                        index=False
+                    )
+
+                    print(
+                        f"{name} Marked Present"
+                    )
+
+        print("Detected:", name)
+
         cv2.rectangle(
             frame,
             (left, top),
@@ -116,52 +153,18 @@ while True:
             2
         )
 
-        # ---------------- NAME BOX ----------------
-        cv2.rectangle(
-            frame,
-            (left, bottom - 35),
-            (right, bottom),
-            (0, 255, 0),
-            cv2.FILLED
-        )
-
-        # ---------------- NAME DISPLAY ----------------
         cv2.putText(
             frame,
             name,
-            (left + 6, bottom - 8),
+            (left, bottom + 25),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.8,
             (255, 255, 255),
             2
         )
 
-    # ---------------- CURRENT TIME ----------------
-    current_time = datetime.now().strftime("%H:%M:%S")
-
-    cv2.putText(
-        frame,
-        f"Time: {current_time}",
-        (20, 40),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.8,
-        (255, 255, 0),
-        2
-    )
-
-    # ---------------- TITLE ----------------
-    cv2.putText(
-        frame,
-        "Face Attendance System",
-        (20, 80),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.8,
-        (0, 255, 0),
-        2
-    )
-
     cv2.imshow(
-        "Attendance System",
+        "Kusuma Face Attendance System",
         frame
     )
 
